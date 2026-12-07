@@ -17,12 +17,14 @@ description: cony 에이전트 팀(pm, be, fe, qa)이 스스로 토론해 결정
 
 `/cony:team`을 시작했는데 `.cony/team.json`이 없으면 **기획에 들어가기 전에** 사용자에게 프리셋을 고르게 한다(`AskUserQuestion`이 있으면 그걸로). 사용자가 옵션을 외울 필요가 없게 하려는 것이다. 고른 값으로 `team.json`을 쓰고 log에 `요청`으로 남긴다. 사용자가 목표를 줄 때 이미 상황을 말했으면(예: "과제야", "백엔드는 사내 팀") 그에 맞는 프리셋을 제안하고 확인만 받는다.
 
-| 프리셋 | pm | fe | be | qa | decisions | merge |
-|---|---|---|---|---|---|---|
-| 개인 프로젝트 | build | build | build | build | team | auto |
-| 회사 프론트 (백엔드는 사내 팀) | build | build | review | build | user | pr |
-| 채용 과제 | build | build | build | build | user | none |
-| 직접 고르기 | 역할별로 묻는다 | | | | | |
+| 프리셋 | pm | fe | be | qa | decisions | merge | submission |
+|---|---|---|---|---|---|---|---|
+| 개인 프로젝트 | build | build | build | build | team | auto | |
+| 회사 프론트 (백엔드는 사내 팀) | build | build | review | build | user | pr | |
+| 채용 과제 | build | build | build | build | user | none | true |
+| 직접 고르기 | 역할별로 묻는다 | | | | | | |
+
+`submission`이 `true`인 프리셋을 고르면 이 스킬 디렉토리의 `submission.md` "0. 시작할 때"대로 원문, 마감, 받은 그대로 둘 파일까지 이어서 묻는다. 서버가 없는 과제면 `be`는 `off`로 제안한다.
 
 `team.json`이 이미 있으면 묻지 않는다. 사용자가 바꾸고 싶다고 하면 그때 다시 묻는다.
 
@@ -62,6 +64,14 @@ description: cony 에이전트 팀(pm, be, fe, qa)이 스스로 토론해 결정
 | `subagents` | 리드가 태스크마다 에이전트를 부르고 결과를 받아 다음 역할에 넘긴다 | 없음 |
 | `teams` | 에이전트 팀으로 띄워 팀원끼리 직접 대화한다. 리드는 판정·기록·사람 보고만 한다. 아래 "팀 모드" 절 | `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1`(`/cony:setup` 7-1) |
 
+`submission`은 결과물을 처음 보는 사람이 저장소만 받아 평가하는 작업인지 정한다. 없으면 `false`다.
+
+| 키 | 값 | 뜻 |
+|---|---|---|
+| `submission` | `true` | 제출 모드. 요구사항 추적표, 제출 검토, 제출 전 점검(`submit.mjs`)이 더해지고 `board.mjs`가 점검 통과 없이는 `--status 완료`를 막는다. 아래 "제출 모드" 절 |
+| `deadline` | `"2026-12-08 18:00"` | 마감. `board.mjs`가 남은 시간을 보여 주고, 제출 단계에 남겨 둘 시간(`submitReserveMinutes`, 기본 60) 안에서 새 태스크를 시작하면 알린다 |
+| `frozen` | `["src/mock/", "server.mjs"]` | 받은 그대로 둬야 하는 파일. hook이 수정을 막고, 고친 커밋이 있으면 `board.mjs`가 DONE을 막는다. 제출 모드가 아니어도 쓸 수 있다 |
+
 역할별 `review` 산출물:
 
 | 역할 | `review`일 때 하는 일 | 넘길 문서 |
@@ -93,6 +103,7 @@ description: cony 에이전트 팀(pm, be, fe, qa)이 스스로 토론해 결정
 | `decisions/NNN-{slug}.md` | 토론 기록 (결정과 요약) | 리드 |
 | `reviews/{YYYYMMDD-HHmm}-{역할}-{대상}.md` | 검토 원문. 시각이 앞이라 이름순이 곧 시간순 | 검토자 본인 |
 | `team.json` | 역할별 build·review·off | 사용자 또는 리드 |
+| `brief.md`, `requirements.md` | 제출 모드: 받은 요구사항 원문 그대로, 요구사항 추적표 | 리드, pm(상태·근거는 qa) |
 | `handoffs/{YYYYMMDD-HHmm}-{역할}-{대상}.md` | `review` 역할이 사람 담당자에게 넘길 문서 | 해당 역할 |
 | `log.md` | 작업 기록 | 리드 |
 | `reports/{YYYY-MM-DD}-{feature}.md` | 최종 보고 | 리드 |
@@ -123,9 +134,11 @@ node "{이 스킬 디렉토리}/board.mjs" --pr "[#14](링크) · CI 진행 중"
 | `--lead` | 리드(지금 세션)의 데스크톱 앱 세션 ID. 아래 "리드 세션 기록" 참고 |
 | `--skip-reason` | 흐름 규칙을 넘어가야 할 때만. 이유가 log.md에 `놓침`으로 자동 기록된다 |
 
+`team.json`에 `deadline`이 있으면 출력 끝에 남은 시간이 붙는다.
+
 ### 흐름 규칙 (board.mjs가 막는다)
 
-태스크는 **TODO → PROGRESS → REVIEW → DONE** 순서로만 옮긴다(REVIEW → PROGRESS·TODO 되돌림은 된다). `board.mjs`는 단계 건너뛰기, qa 기록(`reviews/…-qa-task-{N}.md`, qa가 `review`면 `handoffs/`) 없는 DONE, 커밋하지 않은 변경(`.cony/` 제외)이 남은 DONE, "사용자 확인 필요"가 남은 `--status 완료`를 막고 무엇이 빠졌는지 알려준다. 빠진 것을 채운다. 정말 넘어가야 할 때만 `--skip-reason "이유"`를 붙이고, 이 사실은 log·지표·최종 보고에 남는다.
+태스크는 **TODO → PROGRESS → REVIEW → DONE** 순서로만 옮긴다(REVIEW → PROGRESS·TODO 되돌림은 된다). `board.mjs`는 단계 건너뛰기, qa 기록(`reviews/…-qa-task-{N}.md`, qa가 `review`면 `handoffs/`) 없는 DONE, 커밋하지 않은 변경(`.cony/` 제외)이 남은 DONE, `frozen` 파일을 고친 커밋이 있는 DONE, "사용자 확인 필요"가 남은 `--status 완료`, 제출 모드에서 제출 전 점검을 통과하지 않은 `--status 완료`를 막고 무엇이 빠졌는지 알려준다. 빠진 것을 채운다. 정말 넘어가야 할 때만 `--skip-reason "이유"`를 붙이고, 이 사실은 log·지표·최종 보고에 남는다.
 
 ### 지표
 
@@ -234,7 +247,7 @@ Agent 도구의 `description` 앞에는 과정을 머리표로 붙인다: `[스�
 4. **기록**: log를 갱신한다. 스펙 체크박스와 보드는 `board.mjs`가 바꾼다.
 
 ### 3. PR과 머지
-`team.json`의 `merge`에 따라 어디서 멈출지 정한다. `none`이면 2번(커밋)까지 하고, 보고서에 커밋 목록과 "push·PR은 사용자가 할 차례"를 적고 멈춘다. `pr`이면 `ship.mjs`가 CI 통과까지 하고 멈추므로, PR 링크와 CI 결과를 보고하고 `board.mjs --status "사용자 대기"`로 둔다. `auto`면 끝까지 간다.
+`team.json`의 `merge`에 따라 어디서 멈출지 정한다. `submission`이 `true`면 먼저 `submission.md`의 "3. 제출 단계"를 한다. `none`이면 2번(커밋)까지 하고, 보고서에 커밋 목록과 "push·PR은 사용자가 할 차례"를 적고 멈춘다. `pr`이면 `ship.mjs`가 CI 통과까지 하고 멈추므로, PR 링크와 CI 결과를 보고하고 `board.mjs --status "사용자 대기"`로 둔다. `auto`면 끝까지 간다.
 
 검증은 태스크마다 qa가 했고 `ship.mjs`가 CI로 확인하므로 리드가 다시 돌리지 않는다.
 
@@ -249,6 +262,21 @@ Agent 도구의 `description` 앞에는 과정을 머리표로 붙인다: `[스�
    - **CI가 없음**: `/cony:setup`의 CI 단계가 필요하다고 알린다.
 3. 머지되면 `board.mjs --status 완료`로 바꾼다.
 4. 채팅으로 보고하고 알림을 보낸다.
+
+## 제출 모드 (`submission: true`)
+
+과제, 외주 납품처럼 받는 사람이 스펙·ADR 없이 **저장소만 보고 평가하는** 작업이다. lint·타입·빌드가 깨끗해도 요구사항 한 줄 누락, 새로고침에 깨지는 흐름, 코드와 어긋난 README에서 떨어진다.
+
+`team.json`의 `submission`이 `true`면 **기획에 들어가기 전에 이 스킬 디렉토리의 `submission.md`를 읽고** 그 절차를 위 흐름에 더한다. 요약:
+
+| 언제 | 더해지는 것 |
+|---|---|
+| 시작 | 원문을 `.cony/brief.md`에 그대로 저장. 마감(`deadline`), 받은 그대로 둘 파일(`frozen`), `.cony/` 커밋 여부를 묻는다 |
+| 기획 | pm `과제 분석 모드` → `.cony/requirements.md`(원문 인용, 주어진 자료에서 읽어낸 암시 요구사항, 평가 기준, 모호한 점). 스펙은 필수·암시 전부를 태스크에 건다 |
+| 태스크 | qa가 추적표의 상태·근거를 채운다. 사용자의 지시가 요구사항 행과 부딪치면 그 행을 인용해 한 번 확인한다. `요청`·`되돌림`의 이유를 사용자의 말로 log에 남긴다 |
+| 끝 | 문서 초안(README, AI 활용 기록) → 제출 검토(pm·fe·be·qa, 기본 모델, 처음 보는 눈) → 고치기 → `submit.mjs` → 설명 준비 문서 → 보고 |
+
+`board.mjs --status 완료`는 `submit.mjs`가 새 클론 실행까지 통과했고 그 뒤로 `.cony/` 밖 내용이 바뀌지 않았을 때만 된다.
 
 ## 팀 모드 (`mode: "teams"`)
 

@@ -1,6 +1,7 @@
+import { existsSync } from "node:fs";
 import { basename, dirname, relative } from "node:path";
 
-import { findConyRoot, logEvent, output, readInput, rememberRoot } from "./lib.mjs";
+import { findConyRoot, frozenPatterns, isFrozenPath, logEvent, output, readInput, readTeamConfig, rememberRoot } from "./lib.mjs";
 
 const input = readInput();
 const filePath = input.tool_input?.file_path;
@@ -13,7 +14,19 @@ rememberRoot(input.session_id, root);
 const rel = relative(root, filePath).split("\\").join("/");
 if (rel === ".cony/board.md") rememberRoot(input.session_id, root, "lead");
 const isProtected = basename(filePath) === "CLAUDE.md" || rel.startsWith(".claude/");
-if (!isProtected) process.exit(0);
+if (!isProtected) {
+  // team.json frozen: 받은 그대로 둬야 하는 파일. 처음 만드는 것은 막지 않는다(받은 자료를 넣는 일).
+  if (!existsSync(filePath) || !isFrozenPath(rel, frozenPatterns(readTeamConfig(root)))) process.exit(0);
+  logEvent(root, { type: "hook", hook: "guard-instructions", decision: "deny", file: rel, frozen: true });
+  output({
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse",
+      permissionDecision: "deny",
+      permissionDecisionReason: `[cony] ${rel} 은(는) team.json의 frozen에 있는, 받은 그대로 둬야 하는 파일입니다. 값이 규칙에 어긋나거나 테스트에 걸려도 이 파일을 고쳐서 풀지 마세요. 코드가 그 값을 어떻게 다룰지 정하고(결정 필요), 그 판단을 README의 가정·한계에 적습니다. 정말 바꿔야 하면 사용자에게 확인하세요.`,
+    },
+  });
+  process.exit(0);
+}
 
 // "ask" 는 auto 모드에서 자동 승인될 수 있어 보호가 되지 않는다.
 logEvent(root, { type: "hook", hook: "guard-instructions", decision: "deny", file: rel });

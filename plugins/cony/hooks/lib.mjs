@@ -1,4 +1,5 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -115,13 +116,13 @@ export function sessionRoots(input) {
   return [...new Set(roots.filter(Boolean))];
 }
 
-// .cony/team.json. 없거나 깨졌으면 기본값(전원 build, 결정 team, 머지 auto)
+// .cony/team.json. 없거나 깨졌으면 기본값(전원 build, 결정 team, 머지 auto, 제출 모드 꺼짐)
 // 팀원을 어떻게 띄우나. "subagents": 리드가 부르고 결과를 받아 중계한다. "teams": 에이전트 팀으로 띄워 팀원끼리 직접 대화한다.
 // 기본값을 바꾸려면 이 상수 하나와 skills/team/SKILL.md 의 "mode" 표만 고친다.
 export const DEFAULT_TEAM_MODE = "subagents";
 
 export function readTeamConfig(root) {
-  const defaults = { pm: "build", fe: "build", be: "build", qa: "build", decisions: "team", merge: "auto", mode: DEFAULT_TEAM_MODE };
+  const defaults = { pm: "build", fe: "build", be: "build", qa: "build", decisions: "team", merge: "auto", mode: DEFAULT_TEAM_MODE, submission: false };
   try {
     return { ...defaults, ...JSON.parse(readFileSync(join(root, ".cony", "team.json"), "utf8")) };
   } catch {
@@ -187,4 +188,87 @@ export function commitSubjectProblem(subject) {
   if (!SUBJECT_PATTERN.test(line)) return `"${line}" — 영문 prefix(${COMMIT_TYPES.map((t) => `${t}:`).join(" ")}) + 공백으로 시작해야 합니다.`;
   if (!/[가-힣]/.test(line)) return `"${line}" — prefix 뒤 본문은 한글로 씁니다.`;
   return null;
+}
+
+// 제출 모드(team.json submission: true). 결과물을 처음 보는 사람이 저장소만 받아 평가한다.
+// submit.mjs 가 통과한 시점의 내용과 지금 내용이 같은지 비교하려고, .cony/ 를 뺀 추적 파일 전체의 지문을 만든다.
+// .cony/ 를 빼는 이유: 점검 뒤에 쓰는 보고서·보드 커밋 때문에 통과가 무효가 되면 안 된다.
+export function treeSignature(root) {
+  try {
+    const files = execFileSync("git", ["ls-files", "-s", "--", ".", ":(exclude).cony"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    return createHash("sha1").update(files).digest("hex");
+  } catch {
+    return null;
+  }
+}
+
+export function submitCheckPath(root) {
+  return join(root, ".cony", ".cache", "submit-check.json");
+}
+
+// team.json deadline: "2026-12-08 18:00"(이 컴퓨터 시각) 또는 ISO 형식. 못 읽으면 null
+export function parseDeadline(value) {
+  if (typeof value !== "string" || !value.trim()) return null;
+  const date = new Date(value.trim().replace(/^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})/, "$1T$2"));
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+export function durationText(ms) {
+  const m = Math.max(0, Math.round(Math.abs(ms) / 60_000));
+  if (m < 60) return `${m}분`;
+  if (m < 48 * 60) return `${Math.floor(m / 60)}시간 ${m % 60}분`;
+  return `${Math.floor(m / 1440)}일 ${Math.floor((m % 1440) / 60)}시간`;
+}
+
+// 제출 단계(문서, 새 클론 점검, 제출 검토)에 남겨 둘 시간. team.json submitReserveMinutes 로 바꾼다.
+export const DEFAULT_SUBMIT_RESERVE_MINUTES = 60;
+
+// team.json frozen: 받은 그대로 둬야 하는 파일(주어진 데이터, 목 서버, API 명세). 경로나 glob 목록이다.
+// "요구사항에 맞추려고 주어진 데이터를 고친다"를 막는다. 값이 규칙에 어긋나면 데이터가 아니라 코드와 문서에서 다룬다.
+export function frozenPatterns(team) {
+  return Array.isArray(team?.frozen) ? team.frozen.filter((p) => typeof p === "string" && p.trim()).map((p) => p.trim().replace(/^\.\//, "")) : [];
+}
+
+function globToRegExp(pattern) {
+  const body = pattern
+    .replace(/\/+$/, "")
+    .split(/(\*\*\/|\*\*|\*|\?)/)
+    .map((part) => ({ "**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]" })[part] ?? part.replace(/[.+^${}()|[\]\\]/g, "\\$&"))
+    .join("");
+  // glob 문자가 없으면 그 파일이거나 그 폴더 아래 전부
+  return new RegExp(`^${body}(?:/.*)?$`);
+}
+
+export function isFrozenPath(rel, patterns) {
+  return patterns.some((pattern) => globToRegExp(pattern).test(rel));
+}
+
+// 처음 커밋된 뒤로 고치거나 지운 frozen 파일. [{ file, commit, change }]
+export function frozenViolations(root, patterns) {
+  if (!patterns.length) return [];
+  let log;
+  try {
+    log = execFileSync("git", ["log", "--format=%x00%h", "--name-status", "--no-renames", "--diff-filter=AMD", "--", ...patterns.map((p) => (/[*?]/.test(p) ? `:(glob)${p}` : p))], {
+      cwd: root,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      maxBuffer: 64 * 1024 * 1024,
+    });
+  } catch {
+    return [];
+  }
+  // 최신 커밋이 먼저 온다. 파일마다 가장 오래된 추가(A) 하나만 빼고 나머지가 위반이다.
+  const events = [];
+  for (const chunk of log.split("\0").slice(1)) {
+    const [commit, ...rows] = chunk.split("\n").filter(Boolean);
+    for (const row of rows) {
+      const [change, file] = row.split("\t");
+      if (file) events.push({ file, commit, change });
+    }
+  }
+  const firstAdd = new Map();
+  events.forEach((event, i) => {
+    if (event.change === "A") firstAdd.set(event.file, i);
+  });
+  return events.filter((event, i) => firstAdd.get(event.file) !== i);
 }

@@ -14,6 +14,7 @@ description: cony 팀의 진행 상황을 중간보고한다. 사용자가 "진�
    - `.cony/decisions/`의 최근 결정 3개
    - `.cony/log.md`의 마지막 태스크 항목
    - `git status --short`와 `git diff --stat`
+   - `.cony/team.json`의 `submission`이 `true`면: `.cony/requirements.md`에서 구분(필수·암시·가점)별 `충족` 개수와 `충족`이 아닌 필수 행, `deadline`까지 남은 시간, `.cony/reports/submit-check.md`의 결과 줄(없으면 "아직 안 돌림")
    - board에 PR 링크가 있으면 `gh pr view {링크} --json state,mergedAt` 과 `gh pr checks {링크}`
 3. **리드 세션 확인** (데스크톱 앱의 세션 관리 도구 `get_session`, `list_sessions`, 메시지 보내기가 있을 때만. 없으면 건너뛴다)
    - 보드 끝의 `<!-- lead: local_... -->`에서 리드 세션 ID를 읽고 `get_session`으로 상태(실행 중인지, 마지막 활동 시각, 제목)를 본다.
@@ -34,6 +35,7 @@ description: cony 팀의 진행 상황을 중간보고한다. 사용자가 "진�
 확인 필요: {사용자 확인 필요 항목 또는 "없음"}
 막힌 것: {없으면 "없음"}
 변경 중인 파일: {diff stat 요약}
+제출: 필수 {n}/{n} · 암시 {n}/{n} · 가점 {n}/{n} · 마감까지 {시간} · 점검 {제출 가능 / 보완 필요(실패 n) / 아직 안 돌림} (제출 모드일 때만)
 리드 세션: {제목} · {실행 중 / 멈춤 (마지막 활동 시각)} (확인할 수 없으면 줄을 뺀다)
 PR: {링크} · CI {통과/진행 중/실패} · {열림/머지됨}
 ```

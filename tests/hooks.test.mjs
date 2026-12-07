@@ -545,4 +545,15 @@ describe("session-start: 보드 주입", () => {
     const outside = createProject({ cony: false });
     assert.equal(runHook("session-start.mjs", { cwd: outside }), null);
   });
+
+  test("제출 모드면 절차 파일, 마감, 받은 그대로 둘 파일을 함께 알린다", () => {
+    const project = createProject();
+    writeBoard(project, "진행 중");
+    assert.doesNotMatch(runHook("session-start.mjs", { cwd: project }).hookSpecificOutput.additionalContext, /제출 모드/);
+    writeFileSync(join(project, ".cony", "team.json"), JSON.stringify({ submission: true, deadline: "2099-01-01 00:00", frozen: ["data/"] }));
+    const context = runHook("session-start.mjs", { cwd: project }).hookSpecificOutput.additionalContext;
+    assert.match(context, /제출 모드.*submission\.md/);
+    assert.match(context, /마감 2099-01-01 00:00 \(\d+일 \d+시간 남음\)/);
+    assert.match(context, /수정 금지\): data\//);
+  });
 });

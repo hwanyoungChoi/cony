@@ -17,6 +17,8 @@
 //   건너뛰기(todo→review, todo/progress→done)는 막는다.
 //   review → done 은 qa 기록(team.json 의 qa 설정에 따라)과 커밋되지 않은 변경 없음을 확인한다.
 //   --status 완료 는 "사용자 확인 필요"가 비어 있어야 한다.
+//   team.json frozen 의 파일(받은 그대로 둘 파일)을 고친 커밋이 있으면 done 을 막는다.
+//   제출 모드(team.json submission: true)에서 --status 완료 는 submit.mjs 가 지금 내용으로 통과했어야 한다.
 //   --skip-reason "이유" 로 넘어갈 수 있지만 log.md 에 `놓침`으로, 지표에 gate_bypassed 로 남는다.
 
 import { execFileSync } from "node:child_process";
@@ -24,7 +26,18 @@ import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } 
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 
-import { findConyRoot, logEvent, runNewerInstall } from "../../hooks/lib.mjs";
+import {
+  DEFAULT_SUBMIT_RESERVE_MINUTES,
+  durationText,
+  findConyRoot,
+  frozenPatterns,
+  frozenViolations,
+  logEvent,
+  parseDeadline,
+  runNewerInstall,
+  submitCheckPath,
+  treeSignature,
+} from "../../hooks/lib.mjs";
 
 // 오래 켜 둔 리드 세션은 스킬을 처음 불러온 버전의 경로로 계속 이 파일을 부른다.
 // 플러그인 캐시에서 실행됐고 더 새 버전이 설치돼 있으면 그쪽에 넘긴다(단계 검사가 최신 규칙을 따르도록).
@@ -171,7 +184,28 @@ function gateProblems(number, from, to) {
       `태스크 ${number}: 커밋하지 않은 변경이 있습니다. 커밋한 뒤 DONE으로 옮기세요.\n${dirty.split("\n").slice(0, 8).join("\n")}`,
     );
   }
+  const frozen = frozenViolations(root, frozenPatterns(readTeam()));
+  if (frozen.length) {
+    problems.push(
+      `태스크 ${number}: 받은 그대로 둬야 하는 파일(team.json frozen)이 바뀌었습니다: ${frozen.slice(0, 5).map((c) => `${c.file}(${c.commit})`).join(", ")}. 되돌리는 커밋을 만들고, 그 값을 코드가 어떻게 다룰지 정하세요.`,
+    );
+  }
   return problems;
+}
+
+// 제출 모드: submit.mjs 가 새 클론 실행까지 통과했고, 그 뒤로 .cony/ 밖 내용이 바뀌지 않았어야 한다.
+function submitProblem() {
+  if (readTeam().submission !== true) return null;
+  let check;
+  try {
+    check = JSON.parse(readFileSync(submitCheckPath(root), "utf8"));
+  } catch {
+    return "제출 모드인데 제출 전 점검을 돌린 기록이 없습니다. 이 스킬 디렉토리의 submit.mjs 를 실행하세요.";
+  }
+  if (!check.passed) return `제출 전 점검이 통과하지 않았습니다(실패 ${check.fails}건). .cony/reports/submit-check.md 를 보고 고친 뒤 submit.mjs 를 다시 실행하세요.`;
+  if (check.quick) return "제출 전 점검을 --quick 으로만 돌렸습니다. 새 클론 실행까지 하는 submit.mjs 를 옵션 없이 실행하세요.";
+  if (check.signature !== treeSignature(root)) return "제출 전 점검 뒤에 내용이 바뀌었습니다. submit.mjs 를 다시 실행하세요.";
+  return null;
 }
 
 function setTask(tasksText, value) {
@@ -263,6 +297,8 @@ if (values.status === "완료") {
       `완료로 바꾸려는데 사용자 확인 필요가 ${open.length}개 남아 있습니다.\n${open.join("\n")}\n답을 받았으면 --attention none(남은 것만 다시 주어도 된다), 기다리는 중이면 --status "사용자 대기", 나중으로 미루면 스펙의 "다음 단계 후보"로 옮기고 --attention none.`,
     );
   }
+  const submit = submitProblem();
+  if (submit) problems.push(submit);
 }
 const skipReason = values["skip-reason"];
 if (problems.length && !skipReason) {
@@ -303,6 +339,19 @@ const done = count(/^- \[[xX]\]/);
 const review = count(/\[REVIEW/);
 const progress = count(/\[PROGRESS| ← /);
 const todo = tasks.length - done - review - progress;
+// team.json deadline: 남은 시간을 매번 보여 주고, 제출 단계에 남겨 둘 시간 안으로 들어오면 새 태스크를 시작하지 말라고 알린다.
+const team = readTeam();
+const deadline = parseDeadline(team.deadline);
+const leftMs = deadline ? deadline.getTime() - Date.now() : null;
+const deadlineText = leftMs === null ? "" : leftMs > 0 ? ` · 마감까지 ${durationText(leftMs)}` : ` · 마감 ${durationText(leftMs)} 지남`;
 console.log(
-  `board: ${board.status} · TODO ${todo} · PROGRESS ${progress} · REVIEW ${review} · DONE ${done} · ${board.sections["지금 하는 일"].split("\n")[0]}`,
+  `board: ${board.status} · TODO ${todo} · PROGRESS ${progress} · REVIEW ${review} · DONE ${done} · ${board.sections["지금 하는 일"].split("\n")[0]}${deadlineText}`,
 );
+const reserveMin = Number.isFinite(Number(team.submitReserveMinutes)) ? Number(team.submitReserveMinutes) : DEFAULT_SUBMIT_RESERVE_MINUTES;
+const startsTask = transitions.some((t) => t.from === "todo" && t.to === "progress");
+if (leftMs !== null && startsTask && leftMs < reserveMin * 60_000) {
+  console.log(
+    `board: 제출 단계(문서, 새 클론 점검, 제출 검토)에 남겨 둔 ${reserveMin}분 안입니다. 새 태스크를 시작하지 말고, 남은 태스크는 README의 한계에 적고 제출 단계로 가세요. 계속할지는 사용자가 정합니다.`,
+  );
+  logEvent(root, { type: "deadline_reserve", left_min: Math.round(leftMs / 60_000) });
+}
